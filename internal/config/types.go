@@ -236,8 +236,15 @@ type ClassificationConfig struct {
 	// MaxPerCycle bounds the number of repos classified per daemon
 	// cycle so a coordinated reclassify wave (e.g. category-list bump
 	// against a 5k active tier) fans out across cycles instead of
-	// blocking one tick. <= 0 means unbounded (legacy behavior).
-	// Default 750 — matches the post-T5 cycle-burst envelope (ISI-1055).
+	// blocking one tick. Default 750 — matches the post-T5 cycle-burst
+	// envelope (ISI-1055).
+	//
+	// YAML contract: `max_per_cycle` must be >= 1; validate.go rejects 0
+	// and negatives at boot. The `<= 0 means unbounded` branch in
+	// ClassifyAll is an internal compat path for tests and direct struct
+	// construction only — it is unreachable from a loaded config. To
+	// effectively disable the cap in production, set a very large value
+	// (e.g. 1_000_000).
 	MaxPerCycle int `yaml:"max_per_cycle"`
 }
 
