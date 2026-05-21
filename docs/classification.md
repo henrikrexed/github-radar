@@ -302,7 +302,7 @@ rules layer runs **after** the LLM returns and re-routes any verdict where:
 - the LLM returned below `classification.min_confidence` (the same threshold
   that flips the row to `needs_review` for human triage).
 
-Rules live in [`internal/classification/rules.go`](../internal/classification/rules.go).
+Rules live in [`internal/classification/rules.go`](https://github.com/henrikrexed/github-radar/blob/main/internal/classification/rules.go).
 Each rule has a name, a target legacy slug, and a `Match` predicate that
 inspects a `RuleContext` — `FullName`, `Owner`, `Name`, `Description`,
 `Topics`, `Language`, and the truncated `Readme`. The ruleset is scanned
@@ -310,7 +310,7 @@ linearly in source order; **first match wins**.
 
 The target slug is a *legacy flat* slug (e.g. `mcp-ecosystem`). It gets
 rolled up to a `(category, subcategory)` pair in the closed v2 taxonomy
-via the existing [`LegacyCategoryMap`](../internal/database/taxonomy_map.go)
+via the existing [`LegacyCategoryMap`](https://github.com/henrikrexed/github-radar/blob/main/internal/database/taxonomy_map.go)
 lookup at metric-emit time, so the rules layer cannot accidentally create
 a new top-level category.
 
