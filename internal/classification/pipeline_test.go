@@ -821,8 +821,8 @@ func TestClassifyAll_MaxPerCycleCapsBatch_Fast(t *testing.T) {
 // configs and any pipeline construction that bypasses DefaultConfig).
 func TestClassifyAll_MaxPerCycleZeroIsUnbounded(t *testing.T) {
 	readmes := map[string]string{
-		"a/one": "# Repo One",
-		"b/two": "# Repo Two",
+		"a/one":   "# Repo One",
+		"b/two":   "# Repo Two",
 		"c/three": "# Repo Three",
 	}
 	pipeline, deps := setupPipeline(t,
