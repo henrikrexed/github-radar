@@ -291,6 +291,61 @@ The LLM is instructed to respond with JSON:
 
 The classification pipeline validates that the returned category is in the configured list and the confidence is a valid float between 0 and 1.
 
+## Deterministic Rules Fallback (ISI-1053)
+
+The LLM is the primary classifier, but small models (qwen3:1.7b is the
+default) frequently bail to the `other` catch-all when README signal is
+sparse or names are cryptic. To bound the `other` bucket, a deterministic
+rules layer runs **after** the LLM returns and re-routes any verdict where:
+
+- the LLM returned `""` or `"other"`, **or**
+- the LLM returned below `classification.min_confidence` (the same threshold
+  that flips the row to `needs_review` for human triage).
+
+Rules live in [`internal/classification/rules.go`](https://github.com/henrikrexed/github-radar/blob/main/internal/classification/rules.go).
+Each rule has a name, a target legacy slug, and a `Match` predicate that
+inspects a `RuleContext` — `FullName`, `Owner`, `Name`, `Description`,
+`Topics`, `Language`, and the truncated `Readme`. The ruleset is scanned
+linearly in source order; **first match wins**.
+
+The target slug is a *legacy flat* slug (e.g. `mcp-ecosystem`). It gets
+rolled up to a `(category, subcategory)` pair in the closed v2 taxonomy
+via the existing [`LegacyCategoryMap`](https://github.com/henrikrexed/github-radar/blob/main/internal/database/taxonomy_map.go)
+lookup at metric-emit time, so the rules layer cannot accidentally create
+a new top-level category.
+
+### When a repo legitimately stays in `other`
+
+`other` is a **true catch-all**: the row had no rule match and the LLM
+chose the catch-all. Concretely, every classifier input — name, description,
+topics, language, and README — must be effectively empty or contradictory
+enough that no rule fires and the LLM cannot confidently pick a category.
+
+A repo with a meaningful README that the LLM still bails on (e.g. dense
+spam, marketing-only README) is also legitimate `other` — the rules layer
+intentionally does not guess against the LLM when only the README is rich.
+
+### Adding a new rule
+
+1. Append a `Rule{}` entry to `DefaultRules` in
+   `internal/classification/rules.go`. Place it **above** any broader rule
+   it should out-rank, since order matters.
+2. Set `Category` to a legacy flat slug already present in
+   `LegacyCategoryMap`. Rules cannot introduce new categories — that's a
+   taxonomy change handled by `internal/database/taxonomy_map.go`.
+3. Build the matcher with the helpers in `rules.go`:
+   `AnyTopic`, `NameContains`, `DescContains`, `ReadmeContains`, `AnyOf`.
+4. Add a fixture row to `TestApplyRules_TopMisbinnedFixture` covering a
+   real repo that motivated the rule. Pin both the slug *and* the no-match
+   path if the rule has obvious false-positive neighbors.
+
+### Confidence emitted by rule matches
+
+Rule-driven verdicts come back at `classification.min_confidence` (the
+`needs_review` threshold). This is intentional: a noisy fallback should
+still surface to a human reviewer, not silently overwrite a clean LLM
+verdict.
+
 ## Troubleshooting
 
 ### Ollama Connection Refused
