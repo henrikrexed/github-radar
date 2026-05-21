@@ -30,6 +30,9 @@ func TestValidate_ValidConfig(t *testing.T) {
 				IssueVelocity:     0.5,
 			},
 		},
+		Classification: ClassificationConfig{
+			MaxPerCycle: 750,
+		},
 	}
 
 	err := cfg.Validate()
@@ -173,6 +176,7 @@ func TestValidate_ValidEndpointURLs(t *testing.T) {
 					MinStars:   100,
 					MaxAgeDays: 90,
 				},
+				Classification: ClassificationConfig{MaxPerCycle: 750},
 			}
 
 			err := cfg.Validate()
@@ -341,6 +345,7 @@ func TestValidate_ZeroMinStarsAllowed(t *testing.T) {
 			MinStars:   0, // Zero should be allowed
 			MaxAgeDays: 90,
 		},
+		Classification: ClassificationConfig{MaxPerCycle: 750},
 	}
 
 	err := cfg.Validate()
@@ -363,6 +368,7 @@ func TestValidate_ZeroAutoTrackThresholdAllowed(t *testing.T) {
 			MaxAgeDays:         90,
 			AutoTrackThreshold: 0, // Zero should be allowed (disabled)
 		},
+		Classification: ClassificationConfig{MaxPerCycle: 750},
 	}
 
 	err := cfg.Validate()
@@ -416,6 +422,9 @@ func validBaseConfig() *Config {
 			MinStars:           100,
 			MaxAgeDays:         90,
 			AutoTrackThreshold: 50,
+		},
+		Classification: ClassificationConfig{
+			MaxPerCycle: 750,
 		},
 	}
 }
@@ -515,6 +524,42 @@ func TestValidate_GHArchiveDiscovery_WarnHardOrdering(t *testing.T) {
 			}
 			if !tc.ok && !strings.Contains(err.Error(), "daily_cap_warn") {
 				t.Errorf("error should mention daily_cap_warn: %v", err)
+			}
+		})
+	}
+}
+
+// TestValidate_ClassificationMaxPerCycle exercises the >= 1 bound check
+// added in ISI-1055. The runtime path layers DefaultConfig under YAML so
+// MaxPerCycle is always at least the 750 default at boot; this guards
+// against an explicit YAML `max_per_cycle: 0` (or negative) misconfig.
+func TestValidate_ClassificationMaxPerCycle(t *testing.T) {
+	cases := []struct {
+		name string
+		val  int
+		ok   bool
+	}{
+		{"zero rejected", 0, false},
+		{"negative rejected", -1, false},
+		{"one accepted", 1, true},
+		{"default accepted", 750, true},
+		{"large accepted", 10000, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := validBaseConfig()
+			cfg.Classification.MaxPerCycle = tc.val
+			err := cfg.Validate()
+			if tc.ok && err != nil {
+				t.Errorf("expected valid, got: %v", err)
+			}
+			if !tc.ok {
+				if err == nil {
+					t.Fatal("expected validation error")
+				}
+				if !strings.Contains(err.Error(), "max_per_cycle") {
+					t.Errorf("error should mention max_per_cycle: %v", err)
+				}
 			}
 		})
 	}

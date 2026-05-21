@@ -738,6 +738,7 @@ func (d *Daemon) runClassification() {
 			"skipped", summary.Skipped,
 			"failed", summary.Failed,
 			"duration", summary.Duration,
+			"capped", summary.Capped,
 			"result", string(result))
 	}
 }

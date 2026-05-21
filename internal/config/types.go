@@ -233,6 +233,12 @@ type ClassificationConfig struct {
 	Categories     []string `yaml:"categories"`       // Allowed classification categories
 	SystemPrompt   string   `yaml:"system_prompt"`    // Go template for system prompt
 	UserPrompt     string   `yaml:"user_prompt"`      // Go template for user prompt
+	// MaxPerCycle bounds the number of repos classified per daemon
+	// cycle so a coordinated reclassify wave (e.g. category-list bump
+	// against a 5k active tier) fans out across cycles instead of
+	// blocking one tick. <= 0 means unbounded (legacy behavior).
+	// Default 750 — matches the post-T5 cycle-burst envelope (ISI-1055).
+	MaxPerCycle int `yaml:"max_per_cycle"`
 }
 
 // ConfigError wraps config-related errors with context and hints.
@@ -322,6 +328,7 @@ func DefaultConfig() *Config {
 			TimeoutMs:      30000,
 			MaxReadmeChars: 2000,
 			MinConfidence:  0.6,
+			MaxPerCycle:    750,
 			Categories: []string{
 				// AI & ML
 				"ai-agents",

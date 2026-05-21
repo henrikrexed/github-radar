@@ -33,6 +33,10 @@ type Summary struct {
 	Skipped     int
 	Failed      int
 	Duration    time.Duration
+	// Capped is true when this cycle's batch was bounded by
+	// ClassificationConfig.MaxPerCycle. The remaining repos stay in
+	// needs_reclassify / pending and roll into the next cycle.
+	Capped bool
 }
 
 // Pipeline orchestrates LLM-based repository classification.
@@ -230,7 +234,19 @@ func (p *Pipeline) ClassifyAll(ctx context.Context) (*Summary, error) {
 		return nil, fmt.Errorf("querying repos needing classification: %w", err)
 	}
 
-	summary := &Summary{Total: len(repos)}
+	// ISI-1055: bound the per-cycle batch so a coordinated reclassify
+	// wave fans out across cycles instead of blocking one tick. <= 0
+	// means unbounded (legacy/compat path).
+	capped := false
+	pending := len(repos)
+	if p.cfg.MaxPerCycle > 0 && pending > p.cfg.MaxPerCycle {
+		repos = repos[:p.cfg.MaxPerCycle]
+		capped = true
+		fmt.Fprintf(os.Stderr, "[classification] max_per_cycle=%d capping batch (pending=%d, deferred=%d)\n",
+			p.cfg.MaxPerCycle, pending, pending-p.cfg.MaxPerCycle)
+	}
+
+	summary := &Summary{Total: len(repos), Capped: capped}
 
 	for i, repo := range repos {
 		select {
