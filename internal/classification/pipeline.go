@@ -147,14 +147,58 @@ func (p *Pipeline) ClassifySingle(ctx context.Context, repo database.RepoRecord)
 		}, nil
 	}
 
+	category := llmResult.Category
+	confidence := llmResult.Confidence
+	reasoning := llmResult.Reasoning
+
+	// ISI-1053 — deterministic rules fallback when the LLM bails to "other"
+	// (or returns empty / low-confidence). The rules emit a legacy flat slug
+	// that LegacyCategoryMap rolls up to the v2 (category, subcategory) pair,
+	// so we stay inside the closed taxonomy. Rule-driven verdicts come back
+	// at MinConfidence (= needs_review threshold), so a human reviewer still
+	// gets a chance to override a noisy match.
+	if shouldApplyRules(category, confidence, p.cfg.MinConfidence) {
+		ruleCtx := RuleContext{
+			FullName:    repo.FullName,
+			Owner:       owner,
+			Name:        name,
+			Description: description,
+			Topics:      splitTopics(topics),
+			Language:    repo.Language,
+			Readme:      truncated,
+		}
+		if ruleCat, ruleName := ApplyRules(ruleCtx, DefaultRules); ruleCat != "" {
+			category = ruleCat
+			confidence = p.cfg.MinConfidence
+			reasoning = "rule:" + ruleName + " (llm-fallback from " + llmResult.Category + ")"
+		}
+	}
+
 	return &Result{
-		Category:   llmResult.Category,
-		Confidence: llmResult.Confidence,
-		Reasoning:  llmResult.Reasoning,
+		Category:   category,
+		Confidence: confidence,
+		Reasoning:  reasoning,
 		ModelUsed:  p.ollama.Model(),
 		ReadmeHash: readmeHash,
 		Duration:   time.Since(start),
 	}, nil
+}
+
+// splitTopics splits the comma-joined topic string produced upstream back into
+// its component tokens so the rules layer can inspect each topic individually.
+func splitTopics(joined string) []string {
+	if joined == "" {
+		return nil
+	}
+	parts := strings.Split(joined, ",")
+	out := parts[:0]
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // CheckReadmeHashes checks all classified repos for README content changes.
