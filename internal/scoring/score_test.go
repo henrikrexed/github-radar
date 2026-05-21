@@ -642,6 +642,146 @@ func TestCalculateReleaseCadence(t *testing.T) {
 	}
 }
 
+// ISI-1052 — scoring.clamp_negatives wired through Calculator.
+//
+// Default state must clamp; explicit SetClampNegatives(false) must
+// preserve negative deltas and let CalculateRawScore go negative.
+func TestCalculator_ClampNegatives_Default(t *testing.T) {
+	calc := NewCalculatorWithDefaults()
+	if !calc.ClampNegatives() {
+		t.Fatalf("ClampNegatives() = false, want true (default)")
+	}
+}
+
+func TestCalculator_CalculateVelocities_ClampOn(t *testing.T) {
+	calc := NewCalculatorWithDefaults() // clamp ON by default
+
+	// Decelerating + star-loss + contributor-loss + fork-drop repo:
+	// every delta-based metric goes negative pre-clamp.
+	m := RepoMetrics{
+		Stars:            90,
+		StarsPrev:        100,
+		Forks:            15,
+		ForksPrev:        20,
+		Contributors:     8,
+		ContributorsPrev: 10,
+		DaysElapsed:      5.0,
+		PrevStarVelocity: 5.0, // current velocity -2 → accel -7
+	}
+
+	v := calc.CalculateVelocities(m)
+
+	if v.StarVelocity != 0 {
+		t.Errorf("StarVelocity = %v, want 0 (clamped)", v.StarVelocity)
+	}
+	if v.StarAcceleration != 0 {
+		t.Errorf("StarAcceleration = %v, want 0 (clamped)", v.StarAcceleration)
+	}
+	if v.ForkVelocity != 0 {
+		t.Errorf("ForkVelocity = %v, want 0 (clamped)", v.ForkVelocity)
+	}
+	if v.ContributorGrowth != 0 {
+		t.Errorf("ContributorGrowth = %v, want 0 (clamped)", v.ContributorGrowth)
+	}
+}
+
+func TestCalculator_CalculateVelocities_ClampOff(t *testing.T) {
+	calc := NewCalculatorWithDefaults()
+	calc.SetClampNegatives(false)
+
+	m := RepoMetrics{
+		Stars:            90,
+		StarsPrev:        100,
+		Forks:            15,
+		ForksPrev:        20,
+		Contributors:     8,
+		ContributorsPrev: 10,
+		DaysElapsed:      5.0,
+		PrevStarVelocity: 5.0,
+	}
+
+	v := calc.CalculateVelocities(m)
+
+	// Star velocity = (90-100)/5 = -2.0
+	if math.Abs(v.StarVelocity-(-2.0)) > 0.0001 {
+		t.Errorf("StarVelocity = %v, want -2.0", v.StarVelocity)
+	}
+	// Star acceleration = -2 - 5 = -7.0
+	if math.Abs(v.StarAcceleration-(-7.0)) > 0.0001 {
+		t.Errorf("StarAcceleration = %v, want -7.0", v.StarAcceleration)
+	}
+	// Fork velocity = (15-20)/5 = -1.0
+	if math.Abs(v.ForkVelocity-(-1.0)) > 0.0001 {
+		t.Errorf("ForkVelocity = %v, want -1.0", v.ForkVelocity)
+	}
+	// Contributor growth = (8-10)/5 = -0.4
+	if math.Abs(v.ContributorGrowth-(-0.4)) > 0.0001 {
+		t.Errorf("ContributorGrowth = %v, want -0.4", v.ContributorGrowth)
+	}
+}
+
+func TestCalculator_CalculateRawScore_ClampOn(t *testing.T) {
+	calc := NewCalculatorWithDefaults() // clamp ON
+
+	// Raw inputs that would yield a negative composite under default
+	// weights: (-5*2.0) + (-10*3.0) + (-1*1.5) = -10 + -30 + -1.5 = -41.5
+	v := VelocityMetrics{
+		StarVelocity:     -5.0,
+		StarAcceleration: -10.0,
+		ForkVelocity:     -1.0,
+	}
+
+	got := calc.CalculateRawScore(v)
+	if got != 0 {
+		t.Errorf("CalculateRawScore() = %v, want 0 (clamped composite)", got)
+	}
+}
+
+func TestCalculator_CalculateRawScore_ClampOff(t *testing.T) {
+	calc := NewCalculatorWithDefaults()
+	calc.SetClampNegatives(false)
+
+	v := VelocityMetrics{
+		StarVelocity:     -5.0,
+		StarAcceleration: -10.0,
+		ForkVelocity:     -1.0,
+	}
+
+	// (-5*2.0) + (-10*3.0) + (-1*1.5) = -41.5
+	want := -41.5
+	got := calc.CalculateRawScore(v)
+	if math.Abs(got-want) > 0.0001 {
+		t.Errorf("CalculateRawScore() = %v, want %v (unclamped)", got, want)
+	}
+}
+
+func TestCalculator_Score_ClampedEndToEnd(t *testing.T) {
+	// End-to-end check that a fully-decelerating repo exports a
+	// non-negative growth_score when clamp is on (the ISI-1026
+	// dashboard regression scenario).
+	calc := NewCalculatorWithDefaults()
+	scored := calc.Score("decel/repo", RepoMetrics{
+		Stars:            500,
+		StarsPrev:        600,
+		Forks:            40,
+		ForksPrev:        50,
+		Contributors:     8,
+		ContributorsPrev: 12,
+		DaysElapsed:      7.0,
+		PrevStarVelocity: 30.0,
+	})
+
+	if scored.RawScore < 0 {
+		t.Errorf("RawScore = %v, want >= 0 with clamp on", scored.RawScore)
+	}
+	if scored.Velocities.StarVelocity < 0 ||
+		scored.Velocities.StarAcceleration < 0 ||
+		scored.Velocities.ForkVelocity < 0 ||
+		scored.Velocities.ContributorGrowth < 0 {
+		t.Errorf("velocity went negative with clamp on: %+v", scored.Velocities)
+	}
+}
+
 func TestCalculator_CalculateVelocities_ForkAndRelease(t *testing.T) {
 	now := time.Date(2026, 4, 17, 12, 0, 0, 0, time.UTC)
 	calc := NewCalculatorWithDefaults()

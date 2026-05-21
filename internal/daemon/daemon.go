@@ -123,6 +123,7 @@ func New(cfg *config.Config, daemonCfg DaemonConfig) (*Daemon, error) {
 
 	// Create scanner
 	scanner := github.NewScanner(client, store)
+	scanner.SetClampNegatives(cfg.Scoring.ClampNegatives)
 	scanner.SetScoringWeights(scoring.Weights{
 		StarVelocity:      cfg.Scoring.Weights.StarVelocity,
 		StarAcceleration:  cfg.Scoring.Weights.StarAcceleration,
@@ -306,6 +307,7 @@ func New(cfg *config.Config, daemonCfg DaemonConfig) (*Daemon, error) {
 			GHArchiveBaseURL:     cfg.Collector.GHArchive.BaseURL,
 			GHArchiveTimeout:     httpTimeout,
 			FallbackThresholdPct: cfg.Collector.FallbackThresholdPct,
+			ClampNegatives:       cfg.Scoring.ClampNegatives,
 		}
 		router := metrics.NewRouter(client, store, scoring.Weights{
 			StarVelocity:      cfg.Scoring.Weights.StarVelocity,
@@ -988,7 +990,8 @@ func (d *Daemon) reloadConfig() {
 	d.cfg = newCfg
 	d.mu.Unlock()
 
-	// Update scanner weights
+	// Update scanner weights + clamping
+	d.scanner.SetClampNegatives(newCfg.Scoring.ClampNegatives)
 	d.scanner.SetScoringWeights(scoring.Weights{
 		StarVelocity:      newCfg.Scoring.Weights.StarVelocity,
 		StarAcceleration:  newCfg.Scoring.Weights.StarAcceleration,

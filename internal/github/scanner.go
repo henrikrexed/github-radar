@@ -31,9 +31,26 @@ func NewScanner(client *Client, store *state.Store) *Scanner {
 	}
 }
 
-// SetScoringWeights sets custom scoring weights.
+// SetScoringWeights sets custom scoring weights. Preserves any
+// ClampNegatives setting previously applied via SetClampNegatives.
 func (s *Scanner) SetScoringWeights(weights scoring.Weights) {
+	prev := true
+	if s.calculator != nil {
+		prev = s.calculator.ClampNegatives()
+	}
 	s.calculator = scoring.NewCalculator(weights)
+	s.calculator.SetClampNegatives(prev)
+}
+
+// SetClampNegatives toggles the scoring.clamp_negatives flag on the
+// underlying calculator. ISI-1026 Option B — kept as a setter so
+// SIGHUP-driven config reload can apply changes without reconstructing
+// the scanner.
+func (s *Scanner) SetClampNegatives(clamp bool) {
+	if s.calculator == nil {
+		s.calculator = scoring.NewCalculatorWithDefaults()
+	}
+	s.calculator.SetClampNegatives(clamp)
 }
 
 // SetLogger sets a logging callback.

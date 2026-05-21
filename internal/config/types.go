@@ -210,6 +210,15 @@ type DiscoveryGHArchiveConfig struct {
 // ScoringConfig contains growth scoring settings.
 type ScoringConfig struct {
 	Weights WeightConfig `yaml:"weights"`
+
+	// ClampNegatives suppresses negative velocity/acceleration/raw-score
+	// outputs. With it set, star/fork/contributor velocities, star
+	// acceleration, and the composite growth_score are floored at 0
+	// before they reach state and the OTel exporter. Default true so
+	// dashboards stay clean even when dashboard-side tile floors regress
+	// (ISI-1026 Option B). Set to false to preserve real deceleration
+	// signals in Grail for downstream consumers that want them.
+	ClampNegatives bool `yaml:"clamp_negatives"`
 }
 
 // WeightConfig contains scoring weight values.
@@ -315,6 +324,7 @@ func DefaultConfig() *Config {
 				PRVelocity:        1.0,
 				IssueVelocity:     0.5,
 			},
+			ClampNegatives: true,
 		},
 		Classification: ClassificationConfig{
 			OllamaEndpoint: "http://10.0.0.185:11434",

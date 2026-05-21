@@ -26,6 +26,10 @@ type RouterConfig struct {
 	GHArchiveBaseURL     string
 	GHArchiveTimeout     time.Duration
 	FallbackThresholdPct float64
+	// ClampNegatives mirrors scoring.clamp_negatives so the router can
+	// configure the embedded LiveAPICollector's calculator. ISI-1026
+	// Option B. Default true (set explicitly by callers).
+	ClampNegatives bool
 }
 
 func DefaultRouterConfig() RouterConfig {
@@ -34,6 +38,7 @@ func DefaultRouterConfig() RouterConfig {
 		GHArchiveBaseURL:     "https://data.gharchive.org",
 		GHArchiveTimeout:     60 * time.Second,
 		FallbackThresholdPct: 0.25,
+		ClampNegatives:       true,
 	}
 }
 
@@ -46,6 +51,7 @@ func NewRouter(client *github.Client, store *state.Store, weights scoring.Weight
 		threshold: cfg.FallbackThresholdPct,
 		exporter:  exporter,
 	}
+	r.live.SetClampNegatives(cfg.ClampNegatives)
 
 	if r.threshold <= 0 || r.threshold >= 1 {
 		r.threshold = 0.25

@@ -26,6 +26,17 @@ func NewLiveAPICollector(client *github.Client, store *state.Store, weights scor
 	}
 }
 
+// SetClampNegatives toggles negative-suppression on the embedded
+// scoring calculator. ISI-1026 Option B — wired via RouterConfig from
+// scoring.clamp_negatives so the live path and the gharchive fallback
+// share one source of truth.
+func (l *LiveAPICollector) SetClampNegatives(clamp bool) {
+	if l.calculator == nil {
+		return
+	}
+	l.calculator.SetClampNegatives(clamp)
+}
+
 func (l *LiveAPICollector) Collect(ctx context.Context, repos []RepoRef, window time.Duration) ([]CollectedMetrics, error) {
 	results := make([]CollectedMetrics, 0, len(repos))
 	var failures []string
