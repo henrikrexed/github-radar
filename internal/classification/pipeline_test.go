@@ -3,9 +3,11 @@ package classification
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/hrexed/github-radar/internal/config"
@@ -615,5 +617,239 @@ func TestCheckReadmeHashes_GitHubError(t *testing.T) {
 	}
 	if changed != 0 {
 		t.Errorf("changed = %d, want 0 (GitHub error should be skipped)", changed)
+	}
+}
+
+// TestClassifyAll_MaxPerCycleCapsBatch is the ISI-1055 integration test.
+// Spec: seed 1500 pending repos with max_per_cycle=500; verify exactly 500
+// are classified each cycle for three consecutive cycles, the per-cycle
+// summary reports Capped=true while a backlog remains, and the final
+// run (pending == cap) clears the queue without flipping the cap flag.
+//
+// Runs ~110 s due to mock-HTTP + sqlite churn across 4.5k repo iterations,
+// so it gates on -short. Use `go test -run TestClassifyAll_MaxPerCycleCapsBatch`
+// to exercise the full spec scenario; ./... and -short skip it.
+func TestClassifyAll_MaxPerCycleCapsBatch(t *testing.T) {
+	if testing.Short() {
+		t.Skip("ISI-1055 spec scenario (~110s); skipped in -short mode")
+	}
+	const total = 1500
+	const cap = 500
+
+	// Mock GitHub server that serves a per-repo README for any
+	// /repos/{owner}/{name}/readme path, and minimal metadata for
+	// /repos/{owner}/{name}.
+	ghHandler := func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/readme") {
+			w.Header().Set("Content-Type", "text/plain")
+			w.Write([]byte("# README " + r.URL.Path))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"name":"","full_name":"","owner":{"login":""},"description":"","topics":[]}`))
+	}
+	ghServer := httptest.NewServer(http.HandlerFunc(ghHandler))
+	t.Cleanup(ghServer.Close)
+
+	ollamaServer := httptest.NewServer(ollamaSuccess("kubernetes", 0.9))
+	t.Cleanup(ollamaServer.Close)
+
+	dbPath := filepath.Join(t.TempDir(), "test.db")
+	db, err := database.Open(dbPath)
+	if err != nil {
+		t.Fatalf("opening test DB: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	ghClient, err := github.NewClient("test-token")
+	if err != nil {
+		t.Fatalf("creating GitHub client: %v", err)
+	}
+	ghClient.SetBaseURL(ghServer.URL)
+
+	cfg := config.ClassificationConfig{
+		OllamaEndpoint: ollamaServer.URL,
+		Model:          "test-model",
+		TimeoutMs:      5000,
+		MaxReadmeChars: 2000,
+		MinConfidence:  0.6,
+		MaxPerCycle:    cap,
+		Categories:     []string{"kubernetes", "other"},
+		SystemPrompt:   `Classify. Categories: {{.Categories}}`,
+		UserPrompt:     `Repo: {{.RepoName}} README: {{.Readme}}`,
+	}
+	ollama := NewOllamaClient(ollamaServer.URL, cfg.Model, cfg.TimeoutMs, cfg.Categories)
+	pipeline := NewPipeline(db, ghClient, ollama, cfg)
+
+	// Seed 1500 pending repos with sortable names so ReposNeedingClassification
+	// (ORDER BY full_name) returns them deterministically.
+	for i := 0; i < total; i++ {
+		repo := &database.RepoRecord{
+			FullName:        fmt.Sprintf("acme/repo-%04d", i),
+			Owner:           "acme",
+			Name:            fmt.Sprintf("repo-%04d", i),
+			Status:          "pending",
+			PrimaryCategory: "",
+		}
+		if err := db.UpsertRepo(repo); err != nil {
+			t.Fatalf("UpsertRepo(%s): %v", repo.FullName, err)
+		}
+	}
+
+	for cycle := 1; cycle <= 3; cycle++ {
+		summary, err := pipeline.ClassifyAll(context.Background())
+		if err != nil {
+			t.Fatalf("cycle %d: ClassifyAll: %v", cycle, err)
+		}
+		if summary.Total != cap {
+			t.Errorf("cycle %d: Total = %d, want %d", cycle, summary.Total, cap)
+		}
+		if summary.Classified != cap {
+			t.Errorf("cycle %d: Classified = %d, want %d", cycle, summary.Classified, cap)
+		}
+		if summary.Failed != 0 {
+			t.Errorf("cycle %d: Failed = %d, want 0", cycle, summary.Failed)
+		}
+		// Cycles 1 and 2 leave >0 deferred so Capped=true; cycle 3
+		// drains exactly cap repos with no leftover, so Capped=false.
+		wantCapped := cycle < 3
+		if summary.Capped != wantCapped {
+			t.Errorf("cycle %d: Capped = %v, want %v", cycle, summary.Capped, wantCapped)
+		}
+	}
+
+	// After three cycles the backlog must be drained.
+	remaining, err := db.ReposNeedingClassification()
+	if err != nil {
+		t.Fatalf("ReposNeedingClassification: %v", err)
+	}
+	if len(remaining) != 0 {
+		t.Errorf("remaining pending after 3 cycles = %d, want 0", len(remaining))
+	}
+}
+
+// TestClassifyAll_MaxPerCycleCapsBatch_Fast is the -short companion to
+// the spec-scale test above. Same structural invariants (3 cycles, cap
+// hit twice, drained on the third), shrunk to 60/20 so it runs in seconds.
+func TestClassifyAll_MaxPerCycleCapsBatch_Fast(t *testing.T) {
+	const total = 60
+	const cap = 20
+
+	ghHandler := func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/readme") {
+			w.Header().Set("Content-Type", "text/plain")
+			w.Write([]byte("# README " + r.URL.Path))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"name":"","full_name":"","owner":{"login":""},"description":"","topics":[]}`))
+	}
+	ghServer := httptest.NewServer(http.HandlerFunc(ghHandler))
+	t.Cleanup(ghServer.Close)
+
+	ollamaServer := httptest.NewServer(ollamaSuccess("kubernetes", 0.9))
+	t.Cleanup(ollamaServer.Close)
+
+	dbPath := filepath.Join(t.TempDir(), "test.db")
+	db, err := database.Open(dbPath)
+	if err != nil {
+		t.Fatalf("opening test DB: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	ghClient, err := github.NewClient("test-token")
+	if err != nil {
+		t.Fatalf("creating GitHub client: %v", err)
+	}
+	ghClient.SetBaseURL(ghServer.URL)
+
+	cfg := config.ClassificationConfig{
+		OllamaEndpoint: ollamaServer.URL,
+		Model:          "test-model",
+		TimeoutMs:      5000,
+		MaxReadmeChars: 2000,
+		MinConfidence:  0.6,
+		MaxPerCycle:    cap,
+		Categories:     []string{"kubernetes", "other"},
+		SystemPrompt:   `Classify. Categories: {{.Categories}}`,
+		UserPrompt:     `Repo: {{.RepoName}} README: {{.Readme}}`,
+	}
+	ollama := NewOllamaClient(ollamaServer.URL, cfg.Model, cfg.TimeoutMs, cfg.Categories)
+	pipeline := NewPipeline(db, ghClient, ollama, cfg)
+
+	for i := 0; i < total; i++ {
+		repo := &database.RepoRecord{
+			FullName:        fmt.Sprintf("acme/repo-%04d", i),
+			Owner:           "acme",
+			Name:            fmt.Sprintf("repo-%04d", i),
+			Status:          "pending",
+			PrimaryCategory: "",
+		}
+		if err := db.UpsertRepo(repo); err != nil {
+			t.Fatalf("UpsertRepo(%s): %v", repo.FullName, err)
+		}
+	}
+
+	for cycle := 1; cycle <= 3; cycle++ {
+		summary, err := pipeline.ClassifyAll(context.Background())
+		if err != nil {
+			t.Fatalf("cycle %d: ClassifyAll: %v", cycle, err)
+		}
+		if summary.Total != cap {
+			t.Errorf("cycle %d: Total = %d, want %d", cycle, summary.Total, cap)
+		}
+		if summary.Classified != cap {
+			t.Errorf("cycle %d: Classified = %d, want %d", cycle, summary.Classified, cap)
+		}
+		wantCapped := cycle < 3
+		if summary.Capped != wantCapped {
+			t.Errorf("cycle %d: Capped = %v, want %v", cycle, summary.Capped, wantCapped)
+		}
+	}
+
+	remaining, err := db.ReposNeedingClassification()
+	if err != nil {
+		t.Fatalf("ReposNeedingClassification: %v", err)
+	}
+	if len(remaining) != 0 {
+		t.Errorf("remaining pending after 3 cycles = %d, want 0", len(remaining))
+	}
+}
+
+// TestClassifyAll_MaxPerCycleZeroIsUnbounded asserts the compat path —
+// cfg.MaxPerCycle <= 0 disables the cap (legacy behavior, used by older
+// configs and any pipeline construction that bypasses DefaultConfig).
+func TestClassifyAll_MaxPerCycleZeroIsUnbounded(t *testing.T) {
+	readmes := map[string]string{
+		"a/one":   "# Repo One",
+		"b/two":   "# Repo Two",
+		"c/three": "# Repo Three",
+	}
+	pipeline, deps := setupPipeline(t,
+		ghReadmeHandler(readmes),
+		ollamaSuccess("kubernetes", 0.9),
+	)
+	// setupPipeline does not set MaxPerCycle → 0 (unbounded).
+
+	for name := range readmes {
+		owner, repo := splitFullName(name)
+		r := &database.RepoRecord{
+			FullName: name, Owner: owner, Name: repo,
+			Status: "pending", PrimaryCategory: "",
+		}
+		if err := deps.db.UpsertRepo(r); err != nil {
+			t.Fatalf("UpsertRepo(%s): %v", name, err)
+		}
+	}
+
+	summary, err := pipeline.ClassifyAll(context.Background())
+	if err != nil {
+		t.Fatalf("ClassifyAll: %v", err)
+	}
+	if summary.Total != 3 {
+		t.Errorf("Total = %d, want 3 (no cap)", summary.Total)
+	}
+	if summary.Capped {
+		t.Errorf("Capped = true, want false (MaxPerCycle=0 means unbounded)")
 	}
 }

@@ -240,6 +240,63 @@ func TestDefaultConfig(t *testing.T) {
 	}
 }
 
+// TestDefaultConfig_ClassificationMaxPerCycle pins the post-T5 cycle-burst
+// envelope default (ISI-1055).
+func TestDefaultConfig_ClassificationMaxPerCycle(t *testing.T) {
+	cfg := DefaultConfig()
+	if cfg.Classification.MaxPerCycle != 750 {
+		t.Errorf("Default Classification.MaxPerCycle = %d, want 750",
+			cfg.Classification.MaxPerCycle)
+	}
+}
+
+// TestLoad_ClassificationMaxPerCycle_Override verifies an explicit YAML
+// override is honored at boot (ISI-1055).
+func TestLoad_ClassificationMaxPerCycle_Override(t *testing.T) {
+	content := `
+classification:
+  max_per_cycle: 1234
+`
+	tmpDir := t.TempDir()
+	configPath := filepath.Join(tmpDir, "override.yaml")
+	if err := os.WriteFile(configPath, []byte(content), 0644); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	cfg, err := Load(configPath)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Classification.MaxPerCycle != 1234 {
+		t.Errorf("Classification.MaxPerCycle = %d, want 1234",
+			cfg.Classification.MaxPerCycle)
+	}
+}
+
+// TestLoad_ClassificationMaxPerCycle_AbsentKeyKeepsDefault asserts the
+// compat path — YAML without the key falls back to the 750 default
+// (acceptance: "Default behavior unchanged when key is absent").
+func TestLoad_ClassificationMaxPerCycle_AbsentKeyKeepsDefault(t *testing.T) {
+	content := `
+github:
+  token: x
+`
+	tmpDir := t.TempDir()
+	configPath := filepath.Join(tmpDir, "absent.yaml")
+	if err := os.WriteFile(configPath, []byte(content), 0644); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	cfg, err := Load(configPath)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Classification.MaxPerCycle != 750 {
+		t.Errorf("Classification.MaxPerCycle = %d, want default 750",
+			cfg.Classification.MaxPerCycle)
+	}
+}
+
 func TestConfigError_Error(t *testing.T) {
 	// With underlying error
 	err := &ConfigError{
