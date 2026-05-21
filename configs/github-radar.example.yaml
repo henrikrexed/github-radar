@@ -244,6 +244,13 @@ scoring:
     contributor_growth: 1.5
     pr_velocity: 1.0
     issue_velocity: 0.5
+  # ISI-1026 Option B / ISI-1052 — floor star/fork/contributor velocities,
+  # star acceleration, and the composite growth_score at 0 before they
+  # reach state and the OTel exporter. Default true so dashboards stay
+  # clean even when dashboard-side tile floors regress (dashboard floor
+  # is Option C and lives on the Dynatrace side). Flip to false to
+  # preserve real deceleration signals for downstream consumers.
+  clamp_negatives: true
 
 classification:
   ollama_endpoint: "http://10.0.0.185:11434"

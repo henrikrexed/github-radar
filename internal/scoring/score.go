@@ -84,17 +84,33 @@ type ScoredRepo struct {
 
 // Calculator calculates growth scores for repositories.
 type Calculator struct {
-	weights Weights
+	weights        Weights
+	clampNegatives bool
 }
 
 // NewCalculator creates a new score calculator with the given weights.
+// ClampNegatives defaults to true; flip with SetClampNegatives.
 func NewCalculator(weights Weights) *Calculator {
-	return &Calculator{weights: weights}
+	return &Calculator{weights: weights, clampNegatives: true}
 }
 
-// NewCalculatorWithDefaults creates a calculator with default weights.
+// NewCalculatorWithDefaults creates a calculator with default weights
+// and ClampNegatives = true.
 func NewCalculatorWithDefaults() *Calculator {
 	return NewCalculator(DefaultWeights())
+}
+
+// SetClampNegatives toggles whether velocity, acceleration, and the
+// composite raw score are floored at 0. ISI-1026 Option B — see
+// ScoringConfig.ClampNegatives for the rationale.
+func (c *Calculator) SetClampNegatives(clamp bool) {
+	c.clampNegatives = clamp
+}
+
+// ClampNegatives reports the current clamping mode. Exposed for tests
+// and diagnostic logging.
+func (c *Calculator) ClampNegatives() bool {
+	return c.clampNegatives
 }
 
 // CalculateVelocities calculates all velocity metrics for a repository.
@@ -129,10 +145,33 @@ func (c *Calculator) CalculateVelocities(metrics RepoMetrics) VelocityMetrics {
 	v.ContributorGrowth = CalculateContributorGrowth(
 		metrics.Contributors, metrics.ContributorsPrev, metrics.DaysElapsed)
 
+	// ISI-1026 Option B — suppress the four delta-based metrics that
+	// can go negative when GitHub corrects counts, contributors leave,
+	// or velocity decelerates. ReleaseCadence / PRVelocity /
+	// IssueVelocity are inherently non-negative so the flag is a no-op
+	// for them.
+	if c.clampNegatives {
+		v.StarVelocity = clampNonNeg(v.StarVelocity)
+		v.StarAcceleration = clampNonNeg(v.StarAcceleration)
+		v.ForkVelocity = clampNonNeg(v.ForkVelocity)
+		v.ContributorGrowth = clampNonNeg(v.ContributorGrowth)
+	}
+
 	return v
 }
 
+// clampNonNeg returns x when x >= 0 and 0 otherwise.
+func clampNonNeg(x float64) float64 {
+	if x < 0 {
+		return 0
+	}
+	return x
+}
+
 // CalculateRawScore computes the weighted composite growth score.
+// When ClampNegatives is enabled, the composite is floored at 0 so a
+// repo never exports a negative growth_score even if a caller hands in
+// raw (unclamped) velocity inputs (e.g. replay/backfill paths).
 func (c *Calculator) CalculateRawScore(v VelocityMetrics) float64 {
 	// Formula:
 	// growth_score = (star_velocity × weight_star) +
@@ -142,13 +181,17 @@ func (c *Calculator) CalculateRawScore(v VelocityMetrics) float64 {
 	//                (contributor_growth × weight_contrib) +
 	//                (pr_velocity × weight_pr) +
 	//                (issue_velocity × weight_issue)
-	return (v.StarVelocity * c.weights.StarVelocity) +
+	raw := (v.StarVelocity * c.weights.StarVelocity) +
 		(v.StarAcceleration * c.weights.StarAcceleration) +
 		(v.ForkVelocity * c.weights.ForkVelocity) +
 		(v.ReleaseCadence * c.weights.ReleaseCadence) +
 		(v.ContributorGrowth * c.weights.ContributorGrowth) +
 		(v.PRVelocity * c.weights.PRVelocity) +
 		(v.IssueVelocity * c.weights.IssueVelocity)
+	if c.clampNegatives {
+		return clampNonNeg(raw)
+	}
+	return raw
 }
 
 // Score calculates the complete score for a repository.
