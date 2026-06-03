@@ -255,6 +255,20 @@ type ClassificationConfig struct {
 	// effectively disable the cap in production, set a very large value
 	// (e.g. 1_000_000).
 	MaxPerCycle int `yaml:"max_per_cycle"`
+
+	// OtherEscalationEnabled gates the ISI-1133 two-pass taxonomy-discovery
+	// loop: when the first-pass verdict is a high-confidence top-level
+	// `other`, a second LLM pass proposes the best NEW domain slug and the
+	// proposal is logged for taxonomy review. Default off — turning it on
+	// adds one extra LLM call per high-conf `other` repo (~3-6% of corpus),
+	// which is only acceptable on the macstudio host.
+	OtherEscalationEnabled bool `yaml:"other_escalation_enabled"`
+
+	// OtherEscalationMinConfidence is the first-pass confidence floor that a
+	// top-level `other` verdict must clear before escalation fires. Low-conf
+	// `other` is a needs_review refusal, not a genuine taxonomy gap, so it is
+	// skipped. Default 0.9. Must be in [0,1].
+	OtherEscalationMinConfidence float64 `yaml:"other_escalation_min_confidence"`
 }
 
 // ConfigError wraps config-related errors with context and hints.
@@ -346,6 +360,9 @@ func DefaultConfig() *Config {
 			MaxReadmeChars: 2000,
 			MinConfidence:  0.6,
 			MaxPerCycle:    750,
+
+			OtherEscalationEnabled:       false,
+			OtherEscalationMinConfidence: 0.9,
 			Categories: []string{
 				// AI & ML
 				"ai-agents",

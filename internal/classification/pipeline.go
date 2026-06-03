@@ -23,6 +23,12 @@ type Result struct {
 	Duration   time.Duration
 	Skipped    bool  // true if README unchanged
 	Error      error // non-nil if classification failed
+	// Proposal is set (non-nil) only when the ISI-1133 two-pass escalation
+	// fired and the second LLM pass returned a usable new-domain slug. The
+	// caller persists it via DB.InsertTaxonomyProposal. The first-pass verdict
+	// (Category/Confidence) is unchanged — the repo still lands in `other`
+	// until a maintainer promotes the proposed slug into TaxonomyV2.
+	Proposal *DomainProposal
 }
 
 // Summary holds batch classification results.
@@ -32,7 +38,11 @@ type Summary struct {
 	NeedsReview int
 	Skipped     int
 	Failed      int
-	Duration    time.Duration
+	// Proposals counts how many ISI-1133 taxonomy-discovery proposals were
+	// persisted this batch (high-conf `other` repos that got a new-domain
+	// slug from the second LLM pass). Zero when escalation is disabled.
+	Proposals int
+	Duration  time.Duration
 	// Capped is true when this cycle's batch was bounded by
 	// ClassificationConfig.MaxPerCycle. The remaining repos stay in
 	// needs_reclassify / pending and roll into the next cycle.
@@ -178,6 +188,33 @@ func (p *Pipeline) ClassifySingle(ctx context.Context, repo database.RepoRecord)
 		}
 	}
 
+	// ISI-1133 — two-pass `other` escalation. When the FINAL verdict (after the
+	// rules fallback) is still a high-confidence top-level `other`, the repo
+	// genuinely matches no existing domain. Fire a second LLM pass that proposes
+	// the best NEW domain slug so the corpus can grow TaxonomyV2 instead of
+	// silently re-accumulating in the sink. Behind a config gate (default off);
+	// discovery failures are non-fatal and never change the first-pass verdict.
+	var proposal *DomainProposal
+	if shouldEscalateOther(p.cfg.OtherEscalationEnabled, category, confidence, p.cfg.OtherEscalationMinConfidence) {
+		discoveryUser, dErr := BuildDiscoveryPrompt(PromptData{
+			RepoName:    repo.FullName,
+			Description: description,
+			Language:    repo.Language,
+			Topics:      topics,
+			Stars:       repo.Stars,
+			StarTrend:   starTrend,
+			Readme:      truncated,
+		})
+		if dErr != nil {
+			log.Printf("[classification] WARNING: building discovery prompt for %s: %v", repo.FullName, dErr)
+		} else if prop, pErr := p.ollama.ProposeNewDomain(ctx, DiscoverySystemPrompt, discoveryUser); pErr != nil {
+			log.Printf("[classification] WARNING: discovery pass failed for %s: %v", repo.FullName, pErr)
+		} else if prop != nil {
+			proposal = prop
+			log.Printf("[classification] %s → other escalation proposed new domain %q (conf %.2f)", repo.FullName, prop.ProposedSlug, prop.Confidence)
+		}
+	}
+
 	return &Result{
 		Category:   category,
 		Confidence: confidence,
@@ -185,7 +222,24 @@ func (p *Pipeline) ClassifySingle(ctx context.Context, repo database.RepoRecord)
 		ModelUsed:  p.ollama.Model(),
 		ReadmeHash: readmeHash,
 		Duration:   time.Since(start),
+		Proposal:   proposal,
 	}, nil
+}
+
+// shouldEscalateOther reports whether the ISI-1133 second-pass taxonomy-discovery
+// prompt should fire for a first-pass verdict. It triggers only when the config
+// gate is on, the final category is the literal top-level `other` sink, and the
+// confidence clears the escalation floor. Low-confidence `other` is a
+// needs_review refusal, not a genuine taxonomy gap, so it is skipped. Pure +
+// side-effect-free so the trigger gate is unit-testable without an LLM.
+func shouldEscalateOther(enabled bool, category string, confidence, minConfidence float64) bool {
+	if !enabled {
+		return false
+	}
+	if !strings.EqualFold(category, "other") {
+		return false
+	}
+	return confidence >= minConfidence
 }
 
 // splitTopics splits the comma-joined topic string produced upstream back into
@@ -329,6 +383,20 @@ func (p *Pipeline) ClassifyAll(ctx context.Context) (*Summary, error) {
 			log.Printf("[classification] ERROR saving classification for %s: %v", repo.FullName, err)
 			summary.Failed++
 			continue
+		}
+
+		// ISI-1133 — persist a taxonomy-discovery proposal if the escalation
+		// pass produced one. Idempotent per (repo, model); a failure here is
+		// logged but does not fail the classification of the repo itself.
+		if result.Proposal != nil {
+			if err := p.db.InsertTaxonomyProposal(
+				repo.ID, repo.FullName, result.Proposal.ProposedSlug,
+				result.Proposal.Rationale, result.Proposal.Confidence, result.ModelUsed,
+			); err != nil {
+				log.Printf("[classification] WARNING: saving taxonomy proposal for %s: %v", repo.FullName, err)
+			} else {
+				summary.Proposals++
+			}
 		}
 
 		if result.Confidence < p.cfg.MinConfidence {

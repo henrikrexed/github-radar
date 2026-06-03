@@ -146,6 +146,10 @@ func (c *Config) Validate() error {
 		issues = append(issues, fmt.Sprintf("classification.max_per_cycle: must be >= 1, got %d", c.Classification.MaxPerCycle))
 	}
 
+	if c.Classification.OtherEscalationMinConfidence < 0 || c.Classification.OtherEscalationMinConfidence > 1 {
+		issues = append(issues, fmt.Sprintf("classification.other_escalation_min_confidence: must be between 0 and 1, got %.2f", c.Classification.OtherEscalationMinConfidence))
+	}
+
 	// Scoring weights must be non-negative
 	if c.Scoring.Weights.StarVelocity < 0 {
 		issues = append(issues, fmt.Sprintf("scoring.weights.star_velocity: must be >= 0, got %f", c.Scoring.Weights.StarVelocity))

@@ -250,6 +250,46 @@ func TestDefaultConfig_ClassificationMaxPerCycle(t *testing.T) {
 	}
 }
 
+// TestDefaultConfig_OtherEscalation pins the ISI-1133 escalation defaults:
+// gate off, high-confidence floor at 0.9.
+func TestDefaultConfig_OtherEscalation(t *testing.T) {
+	cfg := DefaultConfig()
+	if cfg.Classification.OtherEscalationEnabled {
+		t.Errorf("Default OtherEscalationEnabled = true, want false")
+	}
+	if cfg.Classification.OtherEscalationMinConfidence != 0.9 {
+		t.Errorf("Default OtherEscalationMinConfidence = %.2f, want 0.9",
+			cfg.Classification.OtherEscalationMinConfidence)
+	}
+}
+
+// TestLoad_OtherEscalation_Override verifies the escalation gate + threshold
+// can be turned on via YAML (the macstudio rollout path, ISI-1133).
+func TestLoad_OtherEscalation_Override(t *testing.T) {
+	content := `
+classification:
+  other_escalation_enabled: true
+  other_escalation_min_confidence: 0.95
+`
+	tmpDir := t.TempDir()
+	configPath := filepath.Join(tmpDir, "escalation.yaml")
+	if err := os.WriteFile(configPath, []byte(content), 0644); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	cfg, err := Load(configPath)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.Classification.OtherEscalationEnabled {
+		t.Errorf("OtherEscalationEnabled = false, want true")
+	}
+	if cfg.Classification.OtherEscalationMinConfidence != 0.95 {
+		t.Errorf("OtherEscalationMinConfidence = %.2f, want 0.95",
+			cfg.Classification.OtherEscalationMinConfidence)
+	}
+}
+
 // TestLoad_ClassificationMaxPerCycle_Override verifies an explicit YAML
 // override is honored at boot (ISI-1055).
 func TestLoad_ClassificationMaxPerCycle_Override(t *testing.T) {

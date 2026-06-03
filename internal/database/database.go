@@ -166,6 +166,26 @@ func (d *DB) initSchema() error {
 		topic    TEXT PRIMARY KEY,
 		scanned_at TEXT NOT NULL
 	);
+
+	-- Taxonomy-discovery proposals (ISI-1133). One row per (repo, model) when
+	-- the two-pass other-escalation proposes a NEW domain slug. Aggregated by
+	-- proposed_slug to feed TaxonomyV2 growth. Created here (not via a schema
+	-- version bump) because it is a standalone aux table with no repos-table
+	-- column changes, matching the discovery_* tables above.
+	CREATE TABLE IF NOT EXISTS taxonomy_proposals (
+		id            INTEGER PRIMARY KEY AUTOINCREMENT,
+		repo_id       INTEGER NOT NULL,
+		full_name     TEXT    NOT NULL,
+		proposed_slug TEXT    NOT NULL,
+		rationale     TEXT    NOT NULL DEFAULT '',
+		confidence    REAL    NOT NULL DEFAULT 0,
+		model         TEXT    NOT NULL DEFAULT '',
+		created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
+		updated_at    TEXT    NOT NULL DEFAULT (datetime('now')),
+		UNIQUE(repo_id, model)
+	);
+
+	CREATE INDEX IF NOT EXISTS idx_taxonomy_proposals_slug ON taxonomy_proposals(proposed_slug);
 	`
 
 	if _, err := d.db.Exec(schema); err != nil {
