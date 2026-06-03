@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,6 +33,8 @@ func (c *ClassifyCmd) Run(args []string) int {
 			return c.runTest(args[1:])
 		case "model":
 			return c.runModel(args[1:])
+		case "proposals":
+			return c.runProposals(args[1:])
 		}
 	}
 
@@ -276,6 +279,70 @@ func (c *ClassifyCmd) runModel(args []string) int {
 	return 0
 }
 
+// runProposals prints the ISI-1133 taxonomy-discovery review queue: new domain
+// slugs proposed by the two-pass `other` escalation, aggregated by slug with
+// repo counts and mean confidence so a maintainer can promote the strongest
+// candidates into TaxonomyV2.
+//
+// Usage: github-radar classify proposals [--top N]
+// Default --top 20; pass 0 for no limit.
+func (c *ClassifyCmd) runProposals(args []string) int {
+	top := 20
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--top":
+			if i+1 >= len(args) {
+				fmt.Fprintf(os.Stderr, "Error: --top requires a value\n")
+				return 1
+			}
+			n, err := strconv.Atoi(args[i+1])
+			if err != nil || n < 0 {
+				fmt.Fprintf(os.Stderr, "Error: --top must be a non-negative integer, got %q\n", args[i+1])
+				return 1
+			}
+			top = n
+			i++
+		default:
+			fmt.Fprintf(os.Stderr, "Error: unknown flag %q\nUsage: github-radar classify proposals [--top N]\n", args[i])
+			return 1
+		}
+	}
+
+	db, err := database.Open("")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error opening database: %v\n", err)
+		return 1
+	}
+	defer db.Close()
+
+	total, err := db.TaxonomyProposalCount()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error counting proposals: %v\n", err)
+		return 1
+	}
+	if total == 0 {
+		fmt.Println("No taxonomy proposals recorded yet.")
+		fmt.Println("Enable classification.other_escalation_enabled and run a classification cycle to populate the review queue.")
+		return 0
+	}
+
+	aggregates, err := db.TopTaxonomyProposals(top)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error querying proposals: %v\n", err)
+		return 1
+	}
+
+	fmt.Printf("Taxonomy-discovery proposals (%d total across %d distinct slugs):\n\n", total, len(aggregates))
+	fmt.Printf("  %-30s %6s  %5s  %s\n", "PROPOSED SLUG", "REPOS", "CONF", "SAMPLES")
+	fmt.Printf("  %-30s %6s  %5s  %s\n", strings.Repeat("-", 30), "-----", "----", "-------")
+	for _, agg := range aggregates {
+		fmt.Printf("  %-30s %6d  %4.0f%%  %s\n",
+			agg.ProposedSlug, agg.RepoCount, agg.AvgConfidence*100, strings.Join(agg.SampleRepos, ", "))
+	}
+	fmt.Printf("\nPromote a slug into TaxonomyV2 (internal/database/taxonomy_map.go) to graduate it out of `other`.\n")
+	return 0
+}
+
 // dryRun shows repos that would be classified without calling the LLM.
 func (c *ClassifyCmd) dryRun(db *database.DB) int {
 	repos, err := db.ReposNeedingClassification()
@@ -314,5 +381,8 @@ func (c *ClassifyCmd) printSummary(s *classification.Summary) {
 	fmt.Fprintf(os.Stderr, "Needs review: %d\n", s.NeedsReview)
 	fmt.Fprintf(os.Stderr, "Skipped:      %d\n", s.Skipped)
 	fmt.Fprintf(os.Stderr, "Failed:       %d\n", s.Failed)
+	if s.Proposals > 0 {
+		fmt.Fprintf(os.Stderr, "Proposals:    %d (other-escalation → new domain slugs)\n", s.Proposals)
+	}
 	fmt.Fprintf(os.Stderr, "Duration:     %s\n", s.Duration.Round(time.Millisecond))
 }

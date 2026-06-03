@@ -192,6 +192,7 @@ Commands:
   classify test <repo>  Test classification for a single repo (verbose, no DB save)
   classify model     Show the current classification model
   classify model <name> Set classification model and queue all repos for reclassification
+  classify proposals [--top N] Review new-domain slugs proposed by other-escalation (ISI-1133)
   serve              Start the daemon for scheduled scanning
                      Options: --interval <duration>, --http-addr <addr>,
                               --state <path>

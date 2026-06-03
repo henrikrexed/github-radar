@@ -71,13 +71,12 @@ type ClassificationResult struct {
 // ErrOllamaUnreachable indicates the Ollama server could not be reached.
 var ErrOllamaUnreachable = errors.New("ollama server unreachable")
 
-// Classify sends the system and user prompts to Ollama and returns the parsed result.
-// Graceful degradation:
-//   - unreachable → ErrOllamaUnreachable (caller should skip+warn)
-//   - timeout → wrapped error (caller should log+continue)
-//   - invalid JSON → Result{Category:"other", Confidence:0.0}
-//   - invalid category → remapped to "other"
-func (c *OllamaClient) Classify(ctx context.Context, systemPrompt, userPrompt string) (*ClassificationResult, error) {
+// chat sends the system and user prompts to the Ollama /api/chat endpoint and
+// returns the raw model content string. It centralizes the HTTP plumbing and
+// the unreachable/timeout/status error handling shared by Classify and
+// ProposeNewDomain. ok is false when the response body could not be decoded
+// (the caller should fall back rather than treat it as a hard error).
+func (c *OllamaClient) chat(ctx context.Context, systemPrompt, userPrompt string) (content string, ok bool, err error) {
 	reqBody := chatRequest{
 		Model: c.model,
 		Messages: []chatMessage{
@@ -90,13 +89,13 @@ func (c *OllamaClient) Classify(ctx context.Context, systemPrompt, userPrompt st
 
 	bodyBytes, err := json.Marshal(reqBody)
 	if err != nil {
-		return nil, fmt.Errorf("marshalling request: %w", err)
+		return "", false, fmt.Errorf("marshalling request: %w", err)
 	}
 
 	url := c.endpoint + "/api/chat"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(bodyBytes))
 	if err != nil {
-		return nil, fmt.Errorf("creating request: %w", err)
+		return "", false, fmt.Errorf("creating request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 
@@ -104,24 +103,116 @@ func (c *OllamaClient) Classify(ctx context.Context, systemPrompt, userPrompt st
 	if err != nil {
 		if isConnectionError(err) {
 			log.Printf("[classification] WARNING: Ollama unreachable at %s: %v", c.endpoint, err)
-			return nil, ErrOllamaUnreachable
+			return "", false, ErrOllamaUnreachable
 		}
-		return nil, fmt.Errorf("ollama request failed: %w", err)
+		return "", false, fmt.Errorf("ollama request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return nil, fmt.Errorf("ollama returned status %d: %s", resp.StatusCode, string(body))
+		return "", false, fmt.Errorf("ollama returned status %d: %s", resp.StatusCode, string(body))
 	}
 
 	var chatResp chatResponse
 	if err := json.NewDecoder(resp.Body).Decode(&chatResp); err != nil {
 		log.Printf("[classification] WARNING: invalid Ollama response body: %v", err)
-		return &ClassificationResult{Category: "other", Confidence: 0.0, Reasoning: "invalid response from LLM"}, nil
+		return "", false, nil
 	}
 
-	return c.parseResult(chatResp.Message.Content), nil
+	return chatResp.Message.Content, true, nil
+}
+
+// Classify sends the system and user prompts to Ollama and returns the parsed result.
+// Graceful degradation:
+//   - unreachable → ErrOllamaUnreachable (caller should skip+warn)
+//   - timeout → wrapped error (caller should log+continue)
+//   - invalid JSON → Result{Category:"other", Confidence:0.0}
+//   - invalid category → remapped to "other"
+func (c *OllamaClient) Classify(ctx context.Context, systemPrompt, userPrompt string) (*ClassificationResult, error) {
+	content, ok, err := c.chat(ctx, systemPrompt, userPrompt)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return &ClassificationResult{Category: "other", Confidence: 0.0, Reasoning: "invalid response from LLM"}, nil
+	}
+	return c.parseResult(content), nil
+}
+
+// DomainProposal is the parsed output of the ISI-1133 second-pass discovery
+// prompt: a proposed NEW domain slug for a repo that matched no existing
+// category. Unlike Classify, the slug is intentionally NOT validated against
+// the closed category set — proposing a label outside that set is the point.
+type DomainProposal struct {
+	ProposedSlug string  `json:"proposed_slug"`
+	Rationale    string  `json:"rationale"`
+	Confidence   float64 `json:"confidence"`
+}
+
+// ProposeNewDomain runs the second-pass discovery prompt and returns the
+// proposed new domain slug. It returns (nil, nil) when the model gives no
+// usable slug (empty, or a refusal sentinel like "other"/"misc") so the caller
+// can simply skip persistence without treating it as an error.
+func (c *OllamaClient) ProposeNewDomain(ctx context.Context, systemPrompt, userPrompt string) (*DomainProposal, error) {
+	content, ok, err := c.chat(ctx, systemPrompt, userPrompt)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, nil
+	}
+
+	var p DomainProposal
+	if err := json.Unmarshal([]byte(content), &p); err != nil {
+		log.Printf("[classification] WARNING: could not parse discovery JSON: %v (raw: %s)", err, content)
+		return nil, nil
+	}
+
+	p.ProposedSlug = normalizeSlug(p.ProposedSlug)
+	if p.ProposedSlug == "" || isRefusalSlug(p.ProposedSlug) {
+		return nil, nil
+	}
+
+	if p.Confidence < 0 {
+		p.Confidence = 0
+	}
+	if p.Confidence > 1 {
+		p.Confidence = 1
+	}
+	return &p, nil
+}
+
+// normalizeSlug lowercases, trims, and collapses a model-proposed label into a
+// kebab-case slug. Whitespace and underscores become hyphens; any character
+// outside [a-z0-9-] is dropped; repeated/edge hyphens are squeezed.
+func normalizeSlug(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	var b strings.Builder
+	prevHyphen := false
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+			b.WriteRune(r)
+			prevHyphen = false
+		case r == ' ' || r == '_' || r == '-' || r == '/':
+			if !prevHyphen && b.Len() > 0 {
+				b.WriteByte('-')
+				prevHyphen = true
+			}
+		}
+	}
+	return strings.Trim(b.String(), "-")
+}
+
+// isRefusalSlug reports whether a normalized slug is a non-answer the discovery
+// prompt explicitly forbids — treated as "no proposal".
+func isRefusalSlug(slug string) bool {
+	switch slug {
+	case "other", "misc", "miscellaneous", "general", "uncategorized", "unknown", "none":
+		return true
+	}
+	return false
 }
 
 // parseResult extracts {category, confidence, reasoning} from the LLM content string.
