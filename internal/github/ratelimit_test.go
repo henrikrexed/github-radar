@@ -159,10 +159,53 @@ func TestClient_OnRateLimitWarning(t *testing.T) {
 	_, _ = client.Get(context.Background(), "/test")
 
 	// Now check rate limit (this would be done before requests)
-	_ = client.checkRateLimit(context.Background())
+	_ = client.checkRateLimit(context.Background(), resourceCore)
 
 	if atomic.LoadInt32(&warningCalled) == 0 {
 		t.Error("OnWarning callback was not called")
+	}
+}
+
+// TestClient_PerResourceRateLimitIsolation is the ISI-1262 regression
+// guard: exhausting the Search budget (30/min, cheap to saturate) must
+// NOT block core-REST calls such as the gharchive GetRepository
+// hydration path. Before the fix a single shared counter meant a
+// saturated search quota set Remaining=0 for everything, producing the
+// after_filters:0 plateau (ISI-956 soak FAIL).
+func TestClient_PerResourceRateLimitIsolation(t *testing.T) {
+	reset := time.Now().Add(1 * time.Minute)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Echo a search bucket that is fully exhausted.
+		w.Header().Set("X-RateLimit-Resource", "search")
+		w.Header().Set("X-RateLimit-Limit", "30")
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{}`))
+	}))
+	defer server.Close()
+
+	client, _ := NewClient("test-token")
+	client.SetBaseURL(server.URL)
+	client.SetRateLimitOptions(RateLimitOptions{Threshold: 10})
+
+	// Drive a search request so the search bucket records Remaining=0.
+	_, _ = client.Get(context.Background(), "/search/repositories?q=stars:>1")
+
+	// The search bucket is now exhausted and gating it should fail.
+	if err := client.checkRateLimit(context.Background(), resourceSearch); !IsRateLimitError(err) {
+		t.Errorf("search resource should be rate-limited, got %v", err)
+	}
+
+	// Core REST must remain unaffected — this is the regression we guard.
+	if err := client.checkRateLimit(context.Background(), resourceCore); err != nil {
+		t.Errorf("core REST should NOT be blocked by exhausted search budget, got %v", err)
+	}
+
+	// The shared core counter must not have been poisoned by the search
+	// response headers.
+	if rl := client.RateLimitInfo(); rl.Remaining == 0 && rl.Limit != 0 {
+		t.Errorf("core rateLimit poisoned by search headers: %+v", rl)
 	}
 }
 

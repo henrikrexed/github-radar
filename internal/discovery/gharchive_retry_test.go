@@ -314,7 +314,7 @@ func TestRun_SkipsPoisonArchiveAfterThreshold(t *testing.T) {
 		},
 	}
 	src := NewGHArchiveSource(cfg, cursor, nil, hooks)
-	src.SetClock(freezeClock(h0.Add(2 * time.Hour))) // h0+1h is too fresh
+	src.SetClock(freezeClock(h0.Add(3 * time.Hour))) // h0+1h is too fresh (2h publish lag)
 	src.SetJitter(noJitter)
 
 	for i := 1; i <= threshold; i++ {
@@ -399,7 +399,7 @@ func TestRun_PoisonCounterResetsOnSuccess(t *testing.T) {
 		},
 	}
 	src := NewGHArchiveSource(cfg, cursor, nil, hooks)
-	src.SetClock(freezeClock(h0.Add(2 * time.Hour)))
+	src.SetClock(freezeClock(h0.Add(3 * time.Hour))) // only h0 processable (2h publish lag)
 	src.SetJitter(noJitter)
 
 	// Cycle 1: 503 (failure 1)

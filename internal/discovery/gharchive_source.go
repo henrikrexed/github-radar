@@ -63,12 +63,18 @@ const (
 
 	// GHArchivePublishLag is the safety margin applied past the end of
 	// each hour before its archive is considered ready for fetch.
-	// gharchive publishes archives ~5 min after each hour closes; we
-	// pad to 30 min to avoid 404s on the leading edge. Combined with
-	// the implicit +1h (an archive at hour H covers events during
-	// [H, H+1h) so isn't published until at least H+1h), an archive
-	// is ready when `now >= archiveHour + 1h + GHArchivePublishLag`.
-	GHArchivePublishLag = 30 * time.Minute
+	// Combined with the implicit +1h (an archive at hour H covers events
+	// during [H, H+1h) so isn't published until at least H+1h), an
+	// archive is ready when `now >= archiveHour + 1h + GHArchivePublishLag`.
+	//
+	// The previous 30-min pad was too tight: data.gharchive.org routinely
+	// publishes 1h40m+ after an hour closes, so the leading-edge fetch hit
+	// 404s on the current-day archives and the cursor never advanced past
+	// them (observed lag_seconds ~6040 during the ISI-956 Stage C soak,
+	// ISI-1262). A 2h pad keeps the requested window safely behind the
+	// publish frontier; the firehose remains effectively real-time at the
+	// 6-hourly discovery cadence.
+	GHArchivePublishLag = 2 * time.Hour
 
 	// DefaultGHArchivePoisonFailureThreshold caps how many consecutive
 	// Run() cycles a single archive is allowed to fail before Run skips

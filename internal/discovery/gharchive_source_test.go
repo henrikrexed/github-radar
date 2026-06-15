@@ -511,9 +511,11 @@ func TestProcessArchive_RollupErrorBlocksCursorAdvance(t *testing.T) {
 }
 
 func TestRun_IteratesArchivesInOrderAndStopsAtPublishLag(t *testing.T) {
-	// Build archives at h0, h0+1h, h0+2h. Frozen "now" at h0+3h means
-	// the publish-lag cutoff (now - 30min) sits inside h0+2h, so only
-	// h0 and h0+1h are processable. h0+2h is "too fresh" → not fetched.
+	// Build archives at h0, h0+1h, h0+2h. Frozen "now" at h0+4h30m means
+	// the publish-lag cutoff (now - 1h - 2h, truncated to the hour) lands
+	// at h0+1h, so only h0 and h0+1h are processable. h0+2h is "too
+	// fresh" (ready only at now ≥ h0+5h) → not fetched. The 2h lag is the
+	// ISI-1262 fix; before it the cutoff used a 30min lag.
 	h0 := time.Date(2026, 5, 10, 0, 0, 0, 0, time.UTC)
 	body := func(repo string) []byte {
 		return gzipNDJSON(t, []map[string]any{
@@ -550,7 +552,7 @@ func TestRun_IteratesArchivesInOrderAndStopsAtPublishLag(t *testing.T) {
 		t.Fatalf("seed cursor: %v", err)
 	}
 
-	now := h0.Add(3 * time.Hour) // publish lag = now-30m = h0+2h30m
+	now := h0.Add(4*time.Hour + 30*time.Minute) // cutoff = (now-3h) trunc = h0+1h
 	src := newTestSource(t, srv.URL, now, cursor, nil, GHArchiveHooks{})
 
 	if err := src.Run(context.Background()); err != nil {
