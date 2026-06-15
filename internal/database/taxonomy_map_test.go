@@ -14,6 +14,11 @@ import (
 // This list is duplicated here on purpose: LegacyCategoryMap is the production
 // source of truth; this slice is a test-time pin that fails loudly if a value
 // is ever dropped.
+//
+// ISI-1126 appended six: `service-mesh` (was emittable from the classifier
+// config but missing here, leaking its raw slug like the ISI-984 css case) and
+// the science/education domain slugs that were absent from the classifier so
+// those repos fell into the top-level `other` sink.
 var legacyFlatValuesSpec = []string{
 	"ai-agents", "ai-coding-assistants", "llm-tooling", "mcp-ecosystem",
 	"voice-and-audio-ai", "ai-infrastructure", "desktop-apps", "cybersecurity",
@@ -26,9 +31,12 @@ var legacyFlatValuesSpec = []string{
 	"game-development", "blockchain-web3", "wasm", "testing",
 	"container-runtime", "web-frameworks", "mlops", "gitops",
 	"cloud-native-security", "css-and-styling",
+	"service-mesh",
+	"bioinformatics", "computational-research", "datasets",
+	"tutorials", "learning-paths",
 }
 
-const legacyFlatValuesExpectedCount = 43
+const legacyFlatValuesExpectedCount = 49
 
 func TestLegacyCategoryMap_CoversAllLegacyValues(t *testing.T) {
 	if len(legacyFlatValuesSpec) != legacyFlatValuesExpectedCount {

@@ -419,6 +419,13 @@ func DefaultConfig() *Config {
 				"blockchain-web3",
 				// Robotics
 				"robotics",
+				// Science & Research
+				"bioinformatics",
+				"computational-research",
+				"datasets",
+				// Education & Learning
+				"tutorials",
+				"learning-paths",
 				// Catch-all
 				"other",
 			},
