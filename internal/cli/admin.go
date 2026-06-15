@@ -98,6 +98,9 @@ func (a *AdminCmd) printDrainReport(r database.DrainReport, preCount int, db *da
 		fmt.Printf("Drain plan (dry-run, no changes):\n")
 		fmt.Printf("  Examined %d repos in needs_reclassify\n", r.Examined)
 		fmt.Printf("  Would drain %d repos -> active\n", r.Drained)
+		if r.HeldByLimit > 0 {
+			fmt.Printf("  Holding %d drainable repos back this pass (--limit); re-run to drain them\n", r.HeldByLimit)
+		}
 		fmt.Printf("  Would hold %d repos in (other,*) refusal sink (needs_review=1)\n", r.HeldInSink)
 		if r.HeldOther > 0 {
 			fmt.Printf("  WARNING: %d repos with unexpected residual state — investigate\n", r.HeldOther)
@@ -110,6 +113,9 @@ func (a *AdminCmd) printDrainReport(r database.DrainReport, preCount int, db *da
 		fmt.Printf("Wrote pre-drain backup: %s\n", r.BackupPath)
 	}
 	fmt.Printf("Drained %d repos from needs_reclassify -> active.\n", r.Drained)
+	if r.HeldByLimit > 0 {
+		fmt.Printf("Held %d drainable repos back (--limit); re-run to drain them.\n", r.HeldByLimit)
+	}
 	fmt.Printf("Held %d repos in (other,*) refusal sink (needs_review=1).\n", r.HeldInSink)
 	if r.HeldOther > 0 {
 		fmt.Printf("WARNING: %d repos with unexpected residual state — investigate\n", r.HeldOther)

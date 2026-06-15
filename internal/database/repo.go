@@ -580,20 +580,27 @@ func (d *DB) NeedsReclassifyCount() (int, error) {
 // the admin CLI to render dry-run preview and post-run report.
 type DrainReport struct {
 	// Examined is the count of rows in status='needs_reclassify' (excluded=0)
-	// before any update. Equals Drained + HeldInSink + HeldOther.
+	// before any update. Equals Drained + HeldByLimit + HeldInSink + HeldOther.
 	Examined int
 	// Drained is the count of rows flipped status='needs_reclassify' →
-	// 'active' (or in dry-run mode, the count that would be flipped).
+	// 'active' (or in dry-run mode, the count that would be flipped). When
+	// --limit caps the pass, this is the capped count; the remainder is
+	// reported in HeldByLimit, not HeldOther.
 	Drained int
+	// HeldByLimit is the count of otherwise-drainable rows held back this pass
+	// solely because --limit capped the UPDATE. These are not residual: a
+	// subsequent unrestricted (or larger-limit) pass drains them. Zero when
+	// limit <= 0 or the backlog is at/under the limit.
+	HeldByLimit int
 	// HeldInSink is the count of rows left in needs_reclassify because they
 	// landed in the (other,*) refusal sink (needs_review=1). These are the
 	// rows the v3 backfill flagged for human triage; the drain leaves them
 	// alone.
 	HeldInSink int
 	// HeldOther is any unexpected residual: rows still in needs_reclassify
-	// that don't match either the drainable predicate or the refusal-sink
-	// predicate. Should be 0 in steady state. Operations should investigate
-	// if non-zero (e.g. legacy rows missing primary_subcategory).
+	// that don't match the drainable predicate, the refusal-sink predicate,
+	// or the --limit cap. Should be 0 in steady state. Operations should
+	// investigate if non-zero (e.g. legacy rows missing primary_subcategory).
 	HeldOther int
 	// ByCategory groups Drained by primary_category for the report header.
 	ByCategory map[string]int
@@ -624,9 +631,9 @@ type DrainReport struct {
 // for human triage. The function is safe to re-run: a second pass drains 0.
 //
 // In dry-run mode (dryRun=true) no backup is written and no rows are
-// mutated; the report's Drained / HeldInSink / HeldOther counts come from
-// SELECT-based previews so the operator can sanity-check the plan before
-// the for-real run.
+// mutated; the report's Drained / HeldByLimit / HeldInSink / HeldOther counts
+// come from SELECT-based previews so the operator can sanity-check the plan
+// before the for-real run.
 //
 // limit, when > 0, caps the number of drained rows in the UPDATE (used by
 // ops for staged drains). When limit <= 0 the drain is unrestricted.
@@ -665,18 +672,26 @@ func (d *DB) DrainNeedsReclassify(dryRun bool, limit int) (DrainReport, error) {
 		AND primary_category != 'other'
 		AND needs_review = 0`
 
-	var previewDrain int
+	var drainableUncapped int
 	if err := d.db.QueryRow(
 		`SELECT COUNT(*) FROM repos WHERE` + drainPredicate,
-	).Scan(&previewDrain); err != nil {
+	).Scan(&drainableUncapped); err != nil {
 		return report, fmt.Errorf("drainable preview count: %w", err)
 	}
+
+	// previewDrain is what this pass would actually flip, after the --limit
+	// clamp. HeldByLimit captures the drainable rows the limit holds back —
+	// they are not residual, the next (unrestricted) pass drains them.
+	previewDrain := drainableUncapped
 	if limit > 0 && previewDrain > limit {
 		previewDrain = limit
 	}
+	report.HeldByLimit = drainableUncapped - previewDrain
 
-	// Held-other: any residual we didn't account for.
-	report.HeldOther = report.Examined - previewDrain - report.HeldInSink
+	// Held-other: genuinely unexpected residual — rows neither drainable nor
+	// in the refusal sink. Computed from the *uncapped* drainable count so a
+	// small --limit never inflates it into a spurious WARNING (ISI-777).
+	report.HeldOther = report.Examined - drainableUncapped - report.HeldInSink
 	if report.HeldOther < 0 {
 		// Shouldn't happen — sets are disjoint by construction. Treat as 0
 		// and proceed; the per-category aggregation will still be honest.
