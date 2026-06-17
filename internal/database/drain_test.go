@@ -250,6 +250,13 @@ func TestDrain_Limit(t *testing.T) {
 	if report.Drained != 2 {
 		t.Errorf("Drained = %d, want 2 (capped by --limit=2)", report.Drained)
 	}
+	// The 3 drainable rows the limit held back are HeldByLimit, not HeldOther.
+	if report.HeldByLimit != 3 {
+		t.Errorf("HeldByLimit = %d, want 3 (5 drainable - 2 capped)", report.HeldByLimit)
+	}
+	if report.HeldOther != 0 {
+		t.Errorf("HeldOther = %d, want 0 (limit-held rows are not residual)", report.HeldOther)
+	}
 
 	// Three rows should still be sitting in needs_reclassify.
 	remaining, err := db.NeedsReclassifyCount()
@@ -258,6 +265,95 @@ func TestDrain_Limit(t *testing.T) {
 	}
 	if remaining != 3 {
 		t.Errorf("remaining needs_reclassify = %d, want 3", remaining)
+	}
+}
+
+// TestDrain_LimitNoSpuriousResidual is the ISI-777 regression: with a
+// drainable backlog larger than --limit, the rows held back by the limit must
+// be reported in HeldByLimit, not folded into HeldOther (which would trip the
+// "unexpected residual — investigate" WARNING). A refusal-sink row is included
+// to prove HeldOther correctly excludes both limit-held and sink rows.
+func TestDrain_LimitNoSpuriousResidual(t *testing.T) {
+	db := mustOpen(t)
+	for i := 0; i < 5; i++ {
+		seedDrainRow(t, db, drainSeed{
+			fullName:      fmtName("acme/drainable-", i),
+			status:        "needs_reclassify",
+			primaryCat:    "ai",
+			primarySubcat: "agents",
+			confidence:    0.95,
+		})
+	}
+	seedDrainRow(t, db, drainSeed{
+		fullName:      "acme/refusal-sink",
+		status:        "needs_reclassify",
+		primaryCat:    "other",
+		primarySubcat: "other",
+		needsReview:   1,
+	})
+
+	// Dry-run preview must already be honest: 5 drainable + 1 sink = 6
+	// examined; --limit=2 drains 2, holds 3 by limit, 1 in sink, 0 other.
+	preview, err := db.DrainNeedsReclassify(true, 2)
+	if err != nil {
+		t.Fatalf("dry-run limited drain: %v", err)
+	}
+	if preview.Examined != 6 {
+		t.Errorf("Examined = %d, want 6", preview.Examined)
+	}
+	if preview.Drained != 2 {
+		t.Errorf("Drained preview = %d, want 2 (capped by --limit=2)", preview.Drained)
+	}
+	if preview.HeldByLimit != 3 {
+		t.Errorf("HeldByLimit preview = %d, want 3", preview.HeldByLimit)
+	}
+	if preview.HeldInSink != 1 {
+		t.Errorf("HeldInSink preview = %d, want 1", preview.HeldInSink)
+	}
+	if preview.HeldOther != 0 {
+		t.Errorf("HeldOther preview = %d, want 0 (no spurious residual WARNING)", preview.HeldOther)
+	}
+
+	// Real run holds the same shape.
+	report, err := db.DrainNeedsReclassify(false, 2)
+	if err != nil {
+		t.Fatalf("limited drain: %v", err)
+	}
+	if report.HeldByLimit != 3 {
+		t.Errorf("HeldByLimit = %d, want 3", report.HeldByLimit)
+	}
+	if report.HeldOther != 0 {
+		t.Errorf("HeldOther = %d, want 0", report.HeldOther)
+	}
+}
+
+// TestDrain_LimitAtOrAboveBacklog verifies HeldByLimit is 0 when the limit is
+// at or above the drainable backlog — the limit is not binding, so no rows are
+// held back by it.
+func TestDrain_LimitAtOrAboveBacklog(t *testing.T) {
+	db := mustOpen(t)
+	for i := 0; i < 3; i++ {
+		seedDrainRow(t, db, drainSeed{
+			fullName:      fmtName("acme/drainable-", i),
+			status:        "needs_reclassify",
+			primaryCat:    "ai",
+			primarySubcat: "agents",
+			confidence:    0.95,
+		})
+	}
+
+	report, err := db.DrainNeedsReclassify(false, 10)
+	if err != nil {
+		t.Fatalf("drain: %v", err)
+	}
+	if report.Drained != 3 {
+		t.Errorf("Drained = %d, want 3 (limit not binding)", report.Drained)
+	}
+	if report.HeldByLimit != 0 {
+		t.Errorf("HeldByLimit = %d, want 0 (limit >= backlog)", report.HeldByLimit)
+	}
+	if report.HeldOther != 0 {
+		t.Errorf("HeldOther = %d, want 0", report.HeldOther)
 	}
 }
 
