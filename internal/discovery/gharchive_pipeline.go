@@ -204,6 +204,25 @@ func (d *Discoverer) DiscoverFromGHArchive(ctx context.Context) (*Result, error)
 		// whole gharchive step — log and skip the repo.
 		metrics, err := d.client.GetRepository(ctx, owner, name)
 		if err != nil {
+			result.HydrateFailed++
+			if github.IsRateLimitError(err) {
+				// Core-REST budget is exhausted: every remaining
+				// candidate this cycle would fail the same way, so
+				// stop hydrating rather than burn the loop logging
+				// identical errors. Counting RateLimited here is the
+				// signal that distinguishes a real filter rejection
+				// from the ISI-1262 starvation that produced the
+				// after_filters:0 plateau. The cycle still returns
+				// what it has and the cursor does NOT advance (caller
+				// contract), so the window is retried next cycle.
+				result.RateLimited++
+				d.log("warn", "gharchive: core REST rate limit exhausted; ending hydration early",
+					"repo", fullName,
+					"hydrated", result.AfterFilters,
+					"remaining_candidates", "unknown",
+					"error", err)
+				break
+			}
 			d.log("debug", "gharchive: hydration failed; skipping",
 				"repo", fullName, "error", err)
 			continue
@@ -288,7 +307,9 @@ func (d *Discoverer) DiscoverFromGHArchive(ctx context.Context) (*Result, error)
 		"new", result.NewRepos,
 		"already_tracked", result.AlreadyTracked,
 		"excluded", result.Excluded,
-		"min_stars_prefiltered", result.MinStarsPrefiltered)
+		"min_stars_prefiltered", result.MinStarsPrefiltered,
+		"hydrate_failed", result.HydrateFailed,
+		"rate_limited", result.RateLimited)
 
 	return result, nil
 }

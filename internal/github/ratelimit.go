@@ -166,8 +166,19 @@ func (c *Client) WaitForRateLimit(ctx context.Context) error {
 	}
 }
 
-// checkRateLimit checks rate limit before a request and handles accordingly.
-func (c *Client) checkRateLimit(ctx context.Context) error {
+// checkRateLimit checks the rate limit before a request and handles it
+// accordingly. resource is the GitHub rate-limit bucket the outgoing
+// request draws from (resourceCore / resourceSearch / resourceGraphQL).
+//
+// The core bucket keeps its original behaviour and backs the gharchive
+// hydration path. Search and GraphQL are gated against their own,
+// independently-tracked budgets (ISI-1262) so saturating one no longer
+// stalls the others.
+func (c *Client) checkRateLimit(ctx context.Context, resource string) error {
+	if resource != resourceCore {
+		return c.checkResourceRateLimit(ctx, resource)
+	}
+
 	// Trigger warning callback if below threshold
 	if c.ShouldBackoff() {
 		c.mu.RLock()
@@ -201,6 +212,70 @@ func (c *Client) checkRateLimit(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// checkResourceRateLimit gates a non-core resource (search, graphql)
+// against its own observed budget. A resource we've never seen a header
+// for is allowed through — failing open is correct here, since GitHub
+// still returns a 403 with retry headers that the caller handles, and we
+// must never let an unobserved bucket masquerade as exhausted.
+func (c *Client) checkResourceRateLimit(ctx context.Context, resource string) error {
+	c.mu.RLock()
+	rl, seen := c.rateLimitByResource[resource]
+	opts := c.rateLimitOpts
+	c.mu.RUnlock()
+
+	if !seen {
+		return nil
+	}
+
+	if opts.OnWarning != nil && rateLimitBelowThreshold(rl, opts.Threshold) {
+		opts.OnWarning(rl.Remaining, rl.Reset)
+	}
+
+	if !rateLimitExhausted(rl) {
+		return nil
+	}
+
+	if !opts.WaitOnExhaustion {
+		return &RateLimitError{Reset: rl.Reset}
+	}
+
+	// Wait until this resource's window resets. Search resets every
+	// minute and graphql hourly, so the wait is naturally bounded; the
+	// context still governs shutdown.
+	wait := time.Until(rl.Reset)
+	if wait <= 0 {
+		return nil
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(wait + time.Second):
+		return nil
+	}
+}
+
+// rateLimitExhausted reports whether a snapshot is out of budget, with a
+// reset timestamp still in the future. A reset already in the past means
+// the window has rolled over, so we treat it as not exhausted.
+func rateLimitExhausted(rl RateLimit) bool {
+	if rl.Limit == 0 {
+		return false
+	}
+	if !rl.Reset.IsZero() && rl.Reset.Before(time.Now()) {
+		return false
+	}
+	return rl.Remaining == 0
+}
+
+// rateLimitBelowThreshold reports whether the snapshot's remaining budget
+// has dropped under the backoff threshold (defaulting when unset).
+func rateLimitBelowThreshold(rl RateLimit, threshold int) bool {
+	if threshold <= 0 {
+		threshold = DefaultRateLimitThreshold
+	}
+	return rl.Limit > 0 && rl.Remaining < threshold
 }
 
 // RateLimitError is returned when rate limit is exhausted.

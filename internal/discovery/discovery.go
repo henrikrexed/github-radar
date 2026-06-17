@@ -219,7 +219,16 @@ type Result struct {
 	// emitted by the gharchive pipeline (ISI-982); search-API
 	// sources leave it at zero.
 	MinStarsPrefiltered int
-	Repos               []DiscoveredRepo
+	// HydrateFailed counts candidates dropped because the REST
+	// hydration call (GetRepository) returned an error. RateLimited
+	// is the subset of those that were rate-limit errors. Before
+	// ISI-1262 these failures were swallowed at debug level and
+	// uncounted, which is why a Search-quota exhaustion that blocked
+	// every core-REST hydration presented as a silent after_filters:0
+	// plateau with no diagnostic signal. Gharchive pipeline only.
+	HydrateFailed int
+	RateLimited   int
+	Repos         []DiscoveredRepo
 }
 
 // DefaultSearchAPIThrottle is the minimum delay between successive

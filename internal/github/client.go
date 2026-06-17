@@ -51,14 +51,50 @@ type APIObserver interface {
 
 // Client is a GitHub API client with rate limit tracking.
 type Client struct {
-	httpClient    *http.Client
-	token         string
-	baseURL       string
-	rateLimit     RateLimit
-	rateLimitOpts RateLimitOptions
-	retryConfig   RetryConfig
-	observer      APIObserver
-	mu            sync.RWMutex
+	httpClient *http.Client
+	token      string
+	baseURL    string
+	// rateLimit tracks the GitHub *core* REST budget (5000/h). It is the
+	// gate consulted for every non-search, non-graphql request — most
+	// importantly the gharchive hydration calls (GetRepository). It is
+	// deliberately NOT touched by search/graphql response headers; see
+	// rateLimitByResource and ISI-1262.
+	rateLimit RateLimit
+	// rateLimitByResource holds the budgets for GitHub resources that
+	// have their own, much smaller quotas — "search" (30/min) and
+	// "graphql" (5000 points/h). Before ISI-1262 these shared the single
+	// rateLimit field, so exhausting the tiny search budget set
+	// Remaining=0 and blocked core-REST hydration too, producing
+	// after_filters:0 on every gharchive cycle (ISI-956 soak FAIL).
+	// Keyed by the value of the X-RateLimit-Resource response header.
+	rateLimitByResource map[string]RateLimit
+	rateLimitOpts       RateLimitOptions
+	retryConfig         RetryConfig
+	observer            APIObserver
+	mu                  sync.RWMutex
+}
+
+// rate-limit resource labels, matching GitHub's X-RateLimit-Resource
+// response header values.
+const (
+	resourceCore    = "core"
+	resourceSearch  = "search"
+	resourceGraphQL = "graphql"
+)
+
+// resourceForPath classifies an API request path into the GitHub
+// rate-limit resource bucket it draws from. The default is the core
+// REST budget; only the Search and GraphQL endpoints have separate,
+// far smaller quotas that must be gated independently (ISI-1262).
+func resourceForPath(path string) string {
+	switch {
+	case path == graphqlEndpoint:
+		return resourceGraphQL
+	case strings.HasPrefix(path, "/search/"):
+		return resourceSearch
+	default:
+		return resourceCore
+	}
 }
 
 // NewClient creates a new GitHub API client.
@@ -73,8 +109,9 @@ func NewClient(token string) (*Client, error) {
 		httpClient: &http.Client{
 			Timeout: DefaultTimeout,
 		},
-		token:   token,
-		baseURL: DefaultBaseURL,
+		token:               token,
+		baseURL:             DefaultBaseURL,
+		rateLimitByResource: make(map[string]RateLimit),
 	}, nil
 }
 
@@ -117,8 +154,11 @@ func (c *Client) ValidateToken(ctx context.Context) error {
 
 // Do executes an HTTP request with authentication and rate limit tracking.
 func (c *Client) Do(req *http.Request) (*http.Response, error) {
-	// Check rate limit before making request
-	if err := c.checkRateLimit(req.Context()); err != nil {
+	// Check rate limit before making request. Gating is per-resource
+	// (ISI-1262): a search/graphql request consults its own budget, not
+	// the shared core counter, so a saturated search quota no longer
+	// blocks core-REST calls such as gharchive hydration.
+	if err := c.checkRateLimit(req.Context(), resourceForPath(req.URL.Path)); err != nil {
 		return nil, err
 	}
 
@@ -222,21 +262,37 @@ func (c *Client) updateRateLimitFromHeaders(headers http.Header) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	// Route the snapshot to the bucket named by X-RateLimit-Resource
+	// (ISI-1262). When the header is absent — older fixtures, the
+	// /rate_limit probe, non-GitHub mocks — default to core so existing
+	// behaviour and tests are preserved exactly.
+	resource := headers.Get("X-RateLimit-Resource")
+	if resource == "" {
+		resource = resourceCore
+	}
+
+	dst := &c.rateLimit
+	if resource != resourceCore {
+		rl := c.rateLimitByResource[resource]
+		dst = &rl
+		defer func() { c.rateLimitByResource[resource] = rl }()
+	}
+
 	if limit := headers.Get("X-RateLimit-Limit"); limit != "" {
 		if v, err := strconv.Atoi(limit); err == nil {
-			c.rateLimit.Limit = v
+			dst.Limit = v
 		}
 	}
 
 	if remaining := headers.Get("X-RateLimit-Remaining"); remaining != "" {
 		if v, err := strconv.Atoi(remaining); err == nil {
-			c.rateLimit.Remaining = v
+			dst.Remaining = v
 		}
 	}
 
 	if reset := headers.Get("X-RateLimit-Reset"); reset != "" {
 		if v, err := strconv.ParseInt(reset, 10, 64); err == nil {
-			c.rateLimit.Reset = time.Unix(v, 0)
+			dst.Reset = time.Unix(v, 0)
 		}
 	}
 }
